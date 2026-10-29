@@ -8,7 +8,7 @@
  *   GET /historial/:id                                 detalle (CURP completa,
  *                                                      método, ediciones)
  *
- * Auth: x-hotel-key + JWT de staff (requireUsuarioStaff), así el servidor
+ * Auth: sesión del staff (requireStaff, tarea 4d: el hotel sale del JWT), así el servidor
  * conoce el rol. Rango: Recepción solo el día de hoy (403 si pide otro; hasta
  * ahora eso solo lo imponía la página vieja), Gerencia cualquier rango de
  * hasta 366 días. "Hoy" y las horas en la zona del hotel (utils/zonaHoraria).
@@ -18,8 +18,7 @@
 const express = require('express');
 const { pool, withHotelContext } = require('../db');
 const { logger } = require('../middleware/logger');
-const { requireUsuarioStaff } = require('../middleware/auth');
-const { requireHotel } = require('./checkIns');
+const { requireStaff } = require('../middleware/auth');
 const { enmascararCURP } = require('../utils/curp');
 const { zonaDelHotel, fechaLocal, horaLocal } = require('../utils/zonaHoraria');
 const { ESTADOS, sqlEstado, textoEstado, hotelEnlazado } = require('../utils/estadoPui');
@@ -39,7 +38,7 @@ const METODOS = {
     manual: 'Captura manual',
 };
 
-/** Hotel con su enlace a la PUI (req.hotel de requireHotel no trae gov_pui_clave). */
+/** Hotel con su enlace a la PUI (req.hotel de requireStaff no trae gov_pui_clave). */
 async function datosHotel(req) {
     const r = await pool.query(`SELECT gov_pui_clave, es_prueba, enlace_simulado FROM hoteles WHERE id = $1`, [req.hotel.id]);
     return { ...req.hotel, enlazado: hotelEnlazado(r.rows[0]) };
@@ -113,7 +112,7 @@ function filaLista(f, zona, hoy) {
     };
 }
 
-router.get('/historial', requireHotel, requireUsuarioStaff, async (req, res) => {
+router.get('/historial', requireStaff(), async (req, res) => {
     const filtros = leerFiltros(req);
     if (filtros.error) return res.status(filtros.status).json({ error: filtros.error });
     const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 50, 1), 100);
@@ -152,7 +151,7 @@ router.get('/historial', requireHotel, requireUsuarioStaff, async (req, res) => 
     }
 });
 
-router.get('/historial/exportar', requireHotel, requireUsuarioStaff, async (req, res) => {
+router.get('/historial/exportar', requireStaff(), async (req, res) => {
     const formato = req.query.formato === 'pdf' ? 'pdf' : req.query.formato === 'csv' ? 'csv' : null;
     if (!formato) return res.status(400).json({ error: 'formato debe ser csv o pdf' });
     const filtros = leerFiltros(req);
@@ -218,7 +217,7 @@ function generarCsv(filas) {
     return [encabezado.map(celda).join(','), ...lineas].join('\r\n');
 }
 
-router.get('/historial/:id', requireHotel, requireUsuarioStaff, async (req, res) => {
+router.get('/historial/:id', requireStaff(), async (req, res) => {
     const id = Number.parseInt(req.params.id, 10);
     if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: 'ID inválido' });
     try {

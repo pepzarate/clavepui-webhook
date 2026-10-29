@@ -1,7 +1,7 @@
 const express = require('express');
 const { pool, withHotelContext } = require('../db');
 const { logger } = require('../middleware/logger');
-const { requireUsuarioStaff } = require('../middleware/auth');
+const { requireStaff, esGerente } = require('../middleware/auth');
 const { validarFormatoCURP, parsearCURP, enmascararCURP } = require('../utils/curp');
 const { validarCamposTexto, normalizarHabitacion } = require('../utils/validacionCheckIn');
 const { intentarEncolar, encolarEdicion } = require('../services/puiQueue');
@@ -10,35 +10,18 @@ const { conHoraLocal, zonaDelHotel } = require('../utils/zonaHoraria');
 const router = express.Router();
 
 /**
- * Middleware de autenticación para recepcionistas.
- * Por ahora valida un API key por hotel en el header.
- * En la Fase frontend se reemplaza por JWT de sesión.
+ * Recepción solo consulta y exporta el día de hoy (tarea 4d: hasta ahora eso
+ * solo lo imponían las páginas). Gerencia, cualquier fecha. Sin sesión
+ * (x-hotel-key, paso a del despliegue) cuenta como Recepción.
+ * Devuelve las fechas a usar, o { error } para responder 403.
  */
-async function requireHotel(req, res, next) {
-    const apiKey = req.headers['x-hotel-key'];
-
-    if (!apiKey) {
-        return res.status(401).json({ error: 'API key del hotel requerida' });
+function fechasPermitidas(req, { fecha, fecha_inicio, fecha_fin }) {
+    if (esGerente(req)) return { fecha, fecha_inicio, fecha_fin };
+    const hoy = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Mexico_City' });
+    if ([fecha, fecha_inicio, fecha_fin].some((f) => f && f !== hoy)) {
+        return { error: 'Recepción solo puede consultar el día de hoy' };
     }
-
-    try {
-        const result = await pool.query(
-            `SELECT id, nombre, rfc, es_prueba
-       FROM hoteles
-       WHERE pui_clave = $1 AND activo = TRUE`,
-            [apiKey]
-        );
-
-        if (result.rowCount === 0) {
-            return res.status(401).json({ error: 'Hotel no autorizado' });
-        }
-
-        req.hotel = result.rows[0];
-        next();
-    } catch (err) {
-        logger.error('Error autenticando hotel', { error: err.message });
-        return res.status(500).json({ error: 'Error interno del servidor' });
-    }
+    return { fecha: hoy, fecha_inicio: hoy, fecha_fin: hoy };
 }
 
 const MENSAJE_FOLIO_DUPLICADO = 'Folio ya registrado para este hotel';
@@ -60,7 +43,7 @@ function esFolioDuplicado(err) {
  * Registra un nuevo check-in manualmente.
  * Dispara notificación asíncrona a la PUI.
  */
-router.post('/check-ins', requireHotel, async (req, res) => {
+router.post('/check-ins', requireStaff({ legado: true }), async (req, res) => {
     const {
         curp,
         nombre,
@@ -152,7 +135,8 @@ router.post('/check-ins', requireHotel, async (req, res) => {
                     sexo,
                     telefono,
                     correo,
-                    registrado_por || 'recepcion',
+                    // Con sesión, quien registra es el usuario del token (4d)
+                    req.usuarioStaff?.nombre || registrado_por || 'recepcion',
                     habitacionNormalizada || null,
                     folio_pms || null,
                     metodo_captura ?? null,
@@ -250,14 +234,14 @@ router.post('/check-ins', requireHotel, async (req, res) => {
  * se sigue la convención ya usada en /activar-reporte, /desactivar-reporte,
  * etc. de rutas de acción con verbo explícito sobre POST.
  *
- * Requiere tanto x-hotel-key (requireHotel) como el JWT de sesión del
- * staff (requireUsuarioStaff) — ambos deben coincidir en el mismo hotel.
+ * Requiere la sesión del staff (requireStaff, tarea 4d): el hotel sale
+ * del token.
  *
  * El body solo puede traer folio_pms y/o numero_habitacion — cualquier
  * otro campo que venga en el body se ignora silenciosamente (no se
  * rechaza la request por eso).
  */
-router.post('/check-ins/:id/editar', requireHotel, requireUsuarioStaff, async (req, res) => {
+router.post('/check-ins/:id/editar', requireStaff(), async (req, res) => {
     const checkInId = Number.parseInt(req.params.id, 10);
 
     if (!Number.isInteger(checkInId)) {
@@ -410,7 +394,7 @@ router.post('/check-ins/:id/editar', requireHotel, requireUsuarioStaff, async (r
  * habitación está una persona). withHotelContext + WHERE hotel_id: nunca
  * ve check-ins de otro hotel.
  */
-router.get('/check-ins/curp-activa', requireHotel, requireUsuarioStaff, async (req, res) => {
+router.get('/check-ins/curp-activa', requireStaff(), async (req, res) => {
     const curp = String(req.query.curp || '').trim().toUpperCase();
 
     if (!validarFormatoCURP(curp)) {
@@ -450,15 +434,15 @@ router.get('/check-ins/curp-activa', requireHotel, requireUsuarioStaff, async (r
  * (rango) ?estado=pendiente ?limit=50 ?offset=0
  * fecha_inicio/fecha_fin tienen prioridad si vienen junto con fecha.
  */
-router.get('/check-ins', requireHotel, async (req, res) => {
+router.get('/check-ins', requireStaff({ legado: true }), async (req, res) => {
     const {
-        fecha,
-        fecha_inicio,
-        fecha_fin,
         estado,
         limit = 50,
         offset = 0,
     } = req.query;
+    const rango = fechasPermitidas(req, req.query);
+    if (rango.error) return res.status(403).json({ error: rango.error });
+    const { fecha, fecha_inicio, fecha_fin } = rango;
 
     try {
         let query = `
@@ -564,8 +548,10 @@ router.get('/check-ins', requireHotel, async (req, res) => {
  * rango (usado por historial.astro para que el total coincida con la
  * lista filtrada).
  */
-router.get('/check-ins/resumen', requireHotel, async (req, res) => {
-    const { fecha_inicio, fecha_fin } = req.query;
+router.get('/check-ins/resumen', requireStaff({ legado: true }), async (req, res) => {
+    const rango = fechasPermitidas(req, req.query);
+    if (rango.error) return res.status(403).json({ error: rango.error });
+    const { fecha_inicio, fecha_fin } = rango;
     const hoyMX = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Mexico_City' });
 
     try {
@@ -624,8 +610,10 @@ router.get('/check-ins/resumen', requireHotel, async (req, res) => {
  * GET /check-ins/export
  * Exporta los check-ins en formato CSV para evidencia legal.
  */
-router.get('/check-ins/export', requireHotel, async (req, res) => {
-    const { fecha_inicio, fecha_fin } = req.query;
+router.get('/check-ins/export', requireStaff({ legado: true }), async (req, res) => {
+    const rango = fechasPermitidas(req, req.query);
+    if (rango.error) return res.status(403).json({ error: rango.error });
+    const { fecha_inicio, fecha_fin } = rango;
 
     try {
         let query = `
@@ -707,7 +695,7 @@ router.get('/check-ins/export', requireHotel, async (req, res) => {
  * Busca un huésped frecuente por CURP exacta, para autocompletar el
  * formulario de check-in en visitas recurrentes.
  */
-router.get('/huespedes/buscar', requireHotel, async (req, res) => {
+router.get('/huespedes/buscar', requireStaff({ legado: true }), async (req, res) => {
     const { curp } = req.query;
 
     if (!curp || !validarFormatoCURP(String(curp))) {
@@ -747,7 +735,7 @@ router.get('/huespedes/buscar', requireHotel, async (req, res) => {
  * índice único (hotel_id, curp) y un ILIKE '%...%' no aprovecharía un
  * btree (haría falta pg_trgm), con pocos cientos de filas por hotel.
  */
-router.get('/huespedes/buscar-por-nombre', requireHotel, async (req, res) => {
+router.get('/huespedes/buscar-por-nombre', requireStaff({ legado: true }), async (req, res) => {
     const nombre = String(req.query.nombre || '').trim();
 
     if (nombre.length < 2) {
@@ -785,7 +773,7 @@ router.get('/huespedes/buscar-por-nombre', requireHotel, async (req, res) => {
  * GET /reportes-activos
  * Lista los reportes de búsqueda activos recibidos de la PUI.
  */
-router.get('/reportes-activos', requireHotel, async (req, res) => {
+router.get('/reportes-activos', requireStaff({ legado: true }), async (req, res) => {
     try {
         const result = await withHotelContext(req.hotel.id, (client) => client.query(
             `SELECT id, curp, nombre, primer_apellido,
@@ -807,7 +795,7 @@ router.get('/reportes-activos', requireHotel, async (req, res) => {
  * GET /reportes-historial
  * Lista el historial de reportes (activos e inactivos).
  */
-router.get('/reportes-historial', requireHotel, async (req, res) => {
+router.get('/reportes-historial', requireStaff({ legado: true }), async (req, res) => {
     try {
         const result = await withHotelContext(req.hotel.id, (client) => client.query(
             `SELECT id, curp, nombre, primer_apellido,
@@ -827,5 +815,5 @@ router.get('/reportes-historial', requireHotel, async (req, res) => {
 });
 
 module.exports = router;
-// requireHotel se reutiliza en routes/ocr.js (POST /ocr/ine), misma auth que check-ins.
-module.exports.requireHotel = requireHotel;
+// Misma regla de fechas para GET /reportes/pdf (routes/reportes.js)
+module.exports.fechasPermitidas = fechasPermitidas;

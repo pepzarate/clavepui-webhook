@@ -7,7 +7,7 @@
  *                        tarea 5 + los últimos 5 check-ins
  *   GET /configuracion   datos del hotel y si las credenciales existen
  *
- * Auth: x-hotel-key + JWT de staff + soloGerente: Recepción recibe 403
+ * Auth: sesión del staff (requireStaff) + soloGerente: Recepción recibe 403
  * aunque llame al API directo. RLS: withHotelContext.
  *
  * Configuración nunca devuelve credenciales ni partes de ellas (ni la
@@ -16,8 +16,7 @@
 const express = require('express');
 const { pool, withHotelContext } = require('../db');
 const { logger } = require('../middleware/logger');
-const { requireUsuarioStaff, soloGerente } = require('../middleware/auth');
-const { requireHotel } = require('./checkIns');
+const { requireStaff, soloGerente } = require('../middleware/auth');
 const { zonaDelHotel, fechaLocal, horaLocal } = require('../utils/zonaHoraria');
 const { ESTADOS, hotelEnlazado } = require('../utils/estadoPui');
 const { datosHotel, consultaRango } = require('./historial');
@@ -26,7 +25,7 @@ const router = express.Router();
 
 const MAX_ULTIMOS = 5;
 
-router.get('/panel', requireHotel, requireUsuarioStaff, soloGerente, async (req, res) => {
+router.get('/panel', requireStaff(), soloGerente, async (req, res) => {
     const zona = zonaDelHotel(req.hotel);
     const hoy = fechaLocal(new Date(), zona);
     try {
@@ -66,7 +65,7 @@ router.get('/panel', requireHotel, requireUsuarioStaff, soloGerente, async (req,
     }
 });
 
-router.get('/configuracion', requireHotel, requireUsuarioStaff, soloGerente, async (req, res) => {
+router.get('/configuracion', requireStaff(), soloGerente, async (req, res) => {
     try {
         const r = await pool.query(
             `SELECT nombre, rfc, pui_clave, gov_pui_clave, es_prueba, enlace_simulado FROM hoteles WHERE id = $1`,

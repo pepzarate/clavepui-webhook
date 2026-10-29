@@ -22,17 +22,18 @@
  * y 2000) para no esperar el minuto de producción.
  *
  * Crea DOS hoteles de prueba propios (no toca los reales) y al final borra
- * todo lo que creó, pase o falle. Firma JWT de staff con el JWT_SECRET del
- * entorno (nunca lo imprime).
+ * todo lo que creó, pase o falle. Firma JWT de staff con el JWT_SECRET_STAFF
+ * del entorno (firmarTokenStaff; nunca lo imprime). Desde la 4d las llamadas
+ * van solo con la sesión; `soloClave` prueba la x-hotel-key de las páginas viejas.
  */
 require('dotenv').config({ quiet: true });
 const crypto = require('node:crypto');
-const jwt = require('jsonwebtoken');
 const { execSync } = require('node:child_process');
 const { pool, withAdminContext, withHotelContext } = require('../src/db');
 const { clasificar } = require('../src/services/estadoSistema');
 const { puiQueue, jobIdDe, reencolarPendientes } = require('../src/services/puiQueue');
 const { urlSinDatosPersonales } = require('../src/middleware/logger');
+const { firmarTokenStaff } = require('../src/middleware/auth');
 
 const BASE_URL = process.env.TEST_URL || 'http://localhost:8080';
 const CURP_A = 'ZEMR850315HDFNRS06'; // inventado (estructura y verificador válidos)
@@ -44,10 +45,11 @@ function caso(nombre, ok, detalle = '') {
     console.log(`${ok ? 'PASS' : 'FAIL'} ${nombre}${detalle ? ` — ${detalle}` : ''}`);
 }
 
-async function http(metodo, ruta, { hotel, jwtDe, body } = {}) {
+async function http(metodo, ruta, { hotel, jwtDe, body, soloClave = false } = {}) {
     const headers = { 'Content-Type': 'application/json' };
-    if (hotel) headers['x-hotel-key'] = hotel.pui_clave;
-    if (jwtDe) headers.Authorization = `Bearer ${jwtDe.token}`;
+    // { hotel } = una sesión de ese hotel; soloClave = la x-hotel-key sin sesión
+    if (soloClave) headers['x-hotel-key'] = hotel.pui_clave;
+    else if ((jwtDe ?? hotel)?.token) headers.Authorization = `Bearer ${(jwtDe ?? hotel).token}`;
     const res = await fetch(`${BASE_URL}${ruta}`, {
         method: metodo, headers, body: body ? JSON.stringify(body) : undefined,
     });
@@ -64,10 +66,8 @@ async function crearHotel(sufijo, { esPrueba = false } = {}) {
         [`PRUEBA V2 ${sufijo}`, `TST${id}${sufijo}`, `PruebaV2-${id}-${sufijo}`, esPrueba]
     );
     const hotel = rows[0];
-    hotel.token = jwt.sign(
-        { sub: 0, email: 'prueba@local', nombre: 'Prueba V2', rol: 'recepcionista', hotel_id: hotel.id },
-        process.env.JWT_SECRET, { expiresIn: '10m' }
-    );
+    hotel.token = firmarTokenStaff({ id: 0, email: 'prueba@local', nombre: 'Prueba V2', rol: 'recepcionista', hotel_id: hotel.id });
+    hotel.gerente = { token: firmarTokenStaff({ id: 0, email: 'g@local', nombre: 'Gerente', rol: 'gerente', hotel_id: hotel.id }) };
     return hotel;
 }
 
@@ -134,10 +134,12 @@ async function pruebasCurpActiva(a, b) {
 
     r = await http('GET', ruta('NO-ES-CURP'), { hotel: a, jwtDe: a });
     caso('CURP inválida → 400', r.status === 400);
-    r = await http('GET', ruta(CURP_B), { hotel: a });
-    caso('sin JWT de staff → 401', r.status === 401);
-    r = await http('GET', ruta(CURP_B), { hotel: a, jwtDe: b });
-    caso('JWT de otro hotel → 403', r.status === 403);
+    r = await http('GET', ruta(CURP_B), { hotel: a, soloClave: true });
+    caso('solo con x-hotel-key, sin sesión → 401', r.status === 401);
+    r = await fetch(`${BASE_URL}${ruta(CURP_B)}`, { headers: { 'x-hotel-key': a.pui_clave, Authorization: `Bearer ${b.token}` } });
+    const d = await r.json();
+    if (process.env.TEST_ACEPTA_HOTEL_KEY === 'false') caso('sesión + x-hotel-key con ACEPTAR_HOTEL_KEY=false → 401', r.status === 401, JSON.stringify(d));
+    else caso('sesión de B con la clave de A: el hotel es el de la sesión (B no ve los de A)', r.status === 200 && d.activa === false, JSON.stringify(d));
 
     const post = await checkIn(a, { curp: CURP_B });
     caso('POST /check-ins sigue devolviendo aviso_curp_duplicada', post.status === 201 && post.datos.aviso_curp_duplicada === true);
@@ -245,11 +247,12 @@ async function pruebasMedianoche(m) {
     const ayer = new Date(new Date(`${hoy}T12:00:00Z`).getTime() - 86400000).toISOString().slice(0, 10);
 
     const lHoy = (await http('GET', `/check-ins?fecha=${hoy}`, { hotel: m })).datos.checkins;
+    // Ayer solo lo ve Gerencia (Recepción solo hoy, también en el servidor desde la 4d)
     caso('hoy: solo el de las 00:01, con hora_local y fecha_local del hotel',
         lHoy.length === 1 && lHoy[0].numero_habitacion === '801' && lHoy[0].hora_local === '00:01' && lHoy[0].fecha_local === hoy,
         JSON.stringify(lHoy.map((c) => [c.numero_habitacion, c.fecha_local, c.hora_local])));
     caso('fecha_checkin sigue llegando como antes (checkin.astro / historial)', typeof lHoy[0]?.fecha_checkin === 'string' && lHoy[0].fecha_checkin.endsWith('Z'));
-    const lAyer = (await http('GET', `/check-ins?fecha=${ayer}`, { hotel: m })).datos.checkins;
+    const lAyer = (await http('GET', `/check-ins?fecha=${ayer}`, { hotel: m, jwtDe: m.gerente })).datos.checkins;
     caso('ayer: el de las 23:59 queda en el día anterior',
         lAyer.length === 1 && lAyer[0].hora_local === '23:59' && lAyer[0].fecha_local === ayer, JSON.stringify(lAyer.map((c) => [c.fecha_local, c.hora_local])));
     const resumen = (await http('GET', '/check-ins/resumen', { hotel: m })).datos;
@@ -414,13 +417,10 @@ async function pruebasValidacion(a) {
 
 async function pruebasConfigSinClave(a) {
     console.log('\n── GET /hoteles/config no devuelve la pui_clave');
-    const gerente = {
-        token: jwt.sign({ sub: 0, email: 'g@local', nombre: 'Gerente', rol: 'gerente', hotel_id: a.id }, process.env.JWT_SECRET, { expiresIn: '10m' }),
-    };
-    const r = await http('GET', '/hoteles/config', { jwtDe: gerente });
+    const r = await http('GET', '/hoteles/config', { jwtDe: a.gerente });
     const texto = JSON.stringify(r.datos);
     caso('config 200 sin pui_clave completa', r.status === 200 && !('pui_clave' in r.datos) && !texto.includes(a.pui_clave), texto);
-    caso('config trae configurada + últimos 4', r.datos.pui_clave_configurada === true && r.datos.pui_clave_ultimos4 === a.pui_clave.slice(-4));
+    caso('config: solo "configurada", ni los 4 últimos (4d)', r.datos.pui_clave_configurada === true && !('pui_clave_ultimos4' in r.datos) && !texto.includes(a.pui_clave.slice(-4)));
 }
 
 async function pruebasEdicionSoloHoy(a) {

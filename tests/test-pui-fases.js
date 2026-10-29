@@ -23,7 +23,7 @@ process.env.PUI_ENCOLAR_TIMEOUT_MS = '2000';
 require('dotenv').config({ quiet: true });
 
 const express = require('express');
-const jwt = require('jsonwebtoken');
+const { firmarTokenPui, firmarTokenStaff } = require('../src/middleware/auth');
 const { pool, initDb, withAdminContext, withHotelContext } = require('../src/db');
 const config = require('../src/config');
 const puiApi = require('../src/services/puiApi');
@@ -179,8 +179,8 @@ function appRutas() {
     app.use('/', require('../src/routes/checkIns'));
     return new Promise((ok) => { const s = app.listen(0, '127.0.0.1', () => ok(s)); });
 }
-const tokenPui = (hotel) => jwt.sign({ sub: 'pui-gobierno', iss: 'clavepui', hotel_id: hotel.id, rfc: hotel.rfc }, process.env.JWT_SECRET, { expiresIn: '10m' });
-const tokenStaff = (hotel) => jwt.sign({ sub: 1, email: 'r@local', nombre: 'Recepción', rol: 'recepcionista', hotel_id: hotel.id }, process.env.JWT_SECRET, { expiresIn: '10m' });
+const tokenPui = (hotel) => firmarTokenPui(hotel);
+const tokenStaff = (hotel) => firmarTokenStaff({ id: 1, email: 'r@local', nombre: 'Recepción', rol: 'recepcionista', hotel_id: hotel.id });
 
 // ── Pruebas ───────────────────────────────────────────────────────────
 async function pruebasHistorico(app, h) {
@@ -281,7 +281,7 @@ async function pruebasFase3YEdicion(app, h) {
 
     const editar = (body) => fetch(`${app}/check-ins/${ci.id}/editar`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-hotel-key': h.pui_clave, Authorization: `Bearer ${tokenStaff(h)}` },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenStaff(h)}` },
         body: JSON.stringify(body),
     });
     const e1 = await editar({ numero_habitacion: '402' });
@@ -368,7 +368,7 @@ async function pruebasLlaveYSeguridad(app, a, b) {
     const filas = (await withAdminContext((c) => c.query(`SELECT hotel_id FROM reportes_activos WHERE id = $1 ORDER BY hotel_id`, [id]))).rows;
     caso('la PUI puede mandar el mismo id a dos hoteles (llave hotel_id + id)', r1.status === 200 && r2.status === 200 && filas.length === 2, `${r1.status}/${r2.status}, filas ${filas.length}`);
     const r3 = await activar(a, tokenStaff(a));
-    caso('un JWT de staff no puede activar reportes (403)', r3.status === 403, String(r3.status));
+    caso('un JWT de staff no puede activar reportes (401: otra firma y otra audiencia)', r3.status === 401, String(r3.status));
     const r4 = await fetch(`${app}/activar-reporte`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenPui(a)}` },
         body: JSON.stringify({ id: reporteId(), curp: CURP_C, fecha_desaparicion: '15/03/2020' }),

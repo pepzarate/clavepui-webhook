@@ -10,10 +10,13 @@
  */
 require('dotenv').config({ quiet: true });
 const crypto = require('node:crypto');
-const jwt = require('jsonwebtoken');
 const { pool, withAdminContext, withHotelContext } = require('../src/db');
+const { firmarTokenStaff } = require('../src/middleware/auth');
 
 const BASE_URL = process.env.TEST_URL || 'http://localhost:8080';
+// Paso b de la 4d (backend con ACEPTAR_HOTEL_KEY=false): cualquier x-hotel-key → 401
+const ACEPTA_CLAVE = process.env.TEST_ACEPTA_HOTEL_KEY !== 'false';
+
 const ZONA = 'America/Mexico_City';
 let fallas = 0;
 function caso(nombre, ok, detalle = '') {
@@ -31,7 +34,7 @@ async function crearHotel(sufijo, gov) {
         [`HOTEL HISTORIAL ${sufijo}`, `TSH${id}${sufijo}`, `PruebaHist-${id}-${sufijo}`, gov]
     );
     const h = rows[0];
-    const token = (rol) => jwt.sign({ sub: 0, email: `${rol}@local`, nombre: `${rol} prueba`, rol, hotel_id: h.id }, process.env.JWT_SECRET, { expiresIn: '10m' });
+    const token = (rol) => firmarTokenStaff({ id: 0, email: `${rol}@local`, nombre: `${rol} prueba`, rol, hotel_id: h.id });
     h.recepcion = token('recepcionista');
     h.gerente = token('gerente');
     return h;
@@ -58,7 +61,8 @@ async function aviso(h, checkInId, estado, fase = 3) {
 
 async function get(ruta, h, rol = 'gerente', otraClave = null) {
     const res = await fetch(`${BASE_URL}${ruta}`, {
-        headers: { 'x-hotel-key': otraClave ?? h.pui_clave, Authorization: `Bearer ${h[rol]}` },
+        // Solo la sesión (4d); otraClave agrega una x-hotel-key que no debe cambiar el hotel
+        headers: { Authorization: `Bearer ${h[rol]}`, ...(otraClave ? { 'x-hotel-key': otraClave } : {}) },
     });
     const tipo = res.headers.get('content-type') || '';
     const cuerpo = tipo.includes('json') ? await res.json() : Buffer.from(await res.arrayBuffer());
@@ -109,7 +113,9 @@ async function get(ruta, h, rol = 'gerente', otraClave = null) {
         r = await get(`/historial?desde=${diasAtras(400)}&hasta=${hoy()}`, A, 'gerente');
         caso('Rango de más de 366 días → 400', r.status === 400);
         r = await get('/historial', A, 'recepcion', B.pui_clave);
-        caso('JWT de un hotel con la x-hotel-key de otro → 403', r.status === 403);
+        caso(`sesión de A con la x-hotel-key de B: ${ACEPTA_CLAVE ? 'el hotel es el de la sesión' : '401 (paso b)'}`, ACEPTA_CLAVE ? r.status === 200 && r.cuerpo.checkins.every((c) => c.nombre !== 'BETO') : r.status === 401);
+        r = await fetch(`${BASE_URL}/historial`, { headers: { 'x-hotel-key': A.pui_clave } });
+        caso('solo con x-hotel-key, sin sesión → 401', r.status === 401);
 
         console.log('\n── Mapeo de estados (hotel A enlazado)');
         r = await get('/historial?limit=100', A, 'gerente');

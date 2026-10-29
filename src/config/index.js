@@ -5,10 +5,21 @@ const config = {
     nodeEnv: process.env.NODE_ENV || 'development',
     isProd: process.env.NODE_ENV === 'production',
 
+    // Tarea 4d: el JWT del staff y el de la PUI se firman con secretos
+    // distintos y llevan audiencias distintas (middleware/auth.js). Un token
+    // de un tipo nunca valida en rutas del otro, aunque los secretos fueran
+    // iguales por error. JWT_SECRET ya no se usa.
     jwt: {
-        secret: process.env.JWT_SECRET,
+        secretStaff: process.env.JWT_SECRET_STAFF,
+        secretPui: process.env.JWT_SECRET_PUI,
         expirySeconds: Number.parseInt(process.env.JWT_EXPIRY_SECONDS) || 3600,
+        staffExpiry: '8h', // turno de trabajo
     },
+
+    // Paso (a) del despliegue de la 4d: las rutas del staff aceptan todavía
+    // la x-hotel-key (páginas viejas en caché). Paso (b): ACEPTAR_HOTEL_KEY=false
+    // y solo se acepta la sesión. Se lee en cada solicitud (auth.js).
+    aceptarHotelKey: () => process.env.ACEPTAR_HOTEL_KEY !== 'false',
 
     pui: {
         usuario: 'PUI', // valor fijo que define el manual — nunca cambia
@@ -80,11 +91,26 @@ const config = {
 };
 
 // Validar variables críticas al arrancar
-const required = ['JWT_SECRET', 'DATABASE_URL'];
+const required = ['JWT_SECRET_STAFF', 'JWT_SECRET_PUI', 'DATABASE_URL'];
 const missing = required.filter(key => !process.env[key]);
 
 if (missing.length > 0) {
     console.error(`[Config] Variables faltantes: ${missing.join(', ')}`);
+    process.exit(1);
+}
+
+// Los dos secretos tienen que ser distintos y largos. Las audiencias ya
+// separan los tokens, pero un secreto compartido le daría al staff la llave
+// para firmar tokens de la PUI.
+const MIN_SECRETO = 32;
+for (const key of ['JWT_SECRET_STAFF', 'JWT_SECRET_PUI']) {
+    if (process.env[key].length < MIN_SECRETO) {
+        console.error(`[Config] ${key} debe tener al menos ${MIN_SECRETO} caracteres`);
+        process.exit(1);
+    }
+}
+if (process.env.JWT_SECRET_STAFF === process.env.JWT_SECRET_PUI) {
+    console.error('[Config] JWT_SECRET_STAFF y JWT_SECRET_PUI deben ser distintos');
     process.exit(1);
 }
 

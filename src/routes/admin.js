@@ -3,6 +3,7 @@ const { pool, withAdminContext } = require('../db');
 const { logger } = require('../middleware/logger');
 
 const router = express.Router();
+const usoHotelKey = require('../services/usoHotelKey');
 
 /**
  * POST /admin/hoteles
@@ -171,6 +172,20 @@ router.post('/admin/hoteles/:id/funciones', async (req, res) => {
         logger.error('Error actualizando funciones del hotel', { error: err.message });
         return res.status(500).json({ error: 'Error interno' });
     }
+});
+
+/**
+ * GET /admin/uso-hotel-key (tarea 4d, paso a del despliegue)
+ * Cuántas solicitudes del staff siguieron llegando con x-hotel-key desde el
+ * arranque, por ruta y hotel (sin la clave). Cuando llegue a cero tras
+ * desplegar el frontend nuevo, se pone ACEPTAR_HOTEL_KEY=false.
+ */
+router.get('/admin/uso-hotel-key', (req, res) => {
+    const adminToken = req.headers['x-admin-token'];
+    if (!adminToken || adminToken !== process.env.ADMIN_TOKEN) {
+        return res.status(401).json({ error: 'No autorizado' });
+    }
+    return res.json({ acepta_hotel_key: require('../config').aceptarHotelKey(), ...usoHotelKey.resumen() });
 });
 
 module.exports = router;

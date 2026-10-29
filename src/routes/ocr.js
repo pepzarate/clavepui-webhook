@@ -3,8 +3,7 @@ const rateLimit = require('express-rate-limit');
 const axios = require('axios');
 const config = require('../config');
 const { logger } = require('../middleware/logger');
-const { requireUsuarioStaff } = require('../middleware/auth');
-const { requireHotel } = require('./checkIns');
+const { requireStaff } = require('../middleware/auth');
 
 const router = express.Router();
 
@@ -92,7 +91,7 @@ const siNo = (v) => (v === true ? 'sí' : v === false ? 'no' : 'null');
  * 413 imagen_muy_grande · 415 tipo_no_soportado · 429 limite_excedido
  * 503 ocr_no_disponible / ocr_no_configurado / ocr_ocupado · 504 ocr_timeout · 502 ocr_error
  */
-router.post('/ocr/ine', requireHotel, requireUsuarioStaff, ocrIneLimiter, recibirImagen, async (req, res) => {
+router.post('/ocr/ine', requireStaff(), ocrIneLimiter, recibirImagen, async (req, res) => {
     const t0 = performance.now();
     const ms = () => Math.round(performance.now() - t0);
 

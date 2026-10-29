@@ -13,11 +13,14 @@
  */
 require('dotenv').config({ quiet: true });
 const crypto = require('node:crypto');
-const jwt = require('jsonwebtoken');
 const { pool, withAdminContext, withHotelContext } = require('../src/db');
 const { hora12 } = require('../src/utils/zonaHoraria');
+const { firmarTokenStaff } = require('../src/middleware/auth');
 
 const BASE_URL = process.env.TEST_URL || 'http://localhost:8080';
+// Paso b de la 4d (backend con ACEPTAR_HOTEL_KEY=false): cualquier x-hotel-key → 401
+const ACEPTA_CLAVE = process.env.TEST_ACEPTA_HOTEL_KEY !== 'false';
+
 const ZONA = 'America/Mexico_City';
 let fallas = 0;
 function caso(nombre, ok, detalle = '') {
@@ -36,7 +39,7 @@ async function crearHotel(sufijo, { prueba = true, simulado = false, gov = null 
         [`HOTEL PANEL ${sufijo}`, `TSP${id}${sufijo}`, `PruebaPanel-${id}-${sufijo}`, gov, prueba, simulado]
     );
     const h = rows[0];
-    const token = (rol) => jwt.sign({ sub: 0, email: `${rol}@local`, nombre: `${rol} prueba`, rol, hotel_id: h.id }, process.env.JWT_SECRET, { expiresIn: '10m' });
+    const token = (rol) => firmarTokenStaff({ id: 0, email: `${rol}@local`, nombre: `${rol} prueba`, rol, hotel_id: h.id });
     h.recepcion = token('recepcionista');
     h.gerente = token('gerente');
     return h;
@@ -52,7 +55,8 @@ async function checkIn(h, { nombre, hab, hora = '10:00', fecha = hoy(), estado =
 }
 
 async function get(ruta, h, rol = 'gerente', clave = null) {
-    const res = await fetch(`${BASE_URL}${ruta}`, { headers: { 'x-hotel-key': clave ?? h.pui_clave, Authorization: `Bearer ${h[rol]}` } });
+    // Solo la sesión (4d); `clave` agrega una x-hotel-key que no debe cambiar el hotel
+    const res = await fetch(`${BASE_URL}${ruta}`, { headers: { Authorization: `Bearer ${h[rol]}`, ...(clave ? { 'x-hotel-key': clave } : {}) } });
     return { status: res.status, texto: await res.text() };
 }
 const json = (r) => { try { return JSON.parse(r.texto); } catch { return null; } };
@@ -80,7 +84,7 @@ const json = (r) => { try { return JSON.parse(r.texto); } catch { return null; }
             let r = await get(ruta, A, 'recepcion');
             caso(`Recepción en ${ruta} → 403 sin datos`, r.status === 403 && !/SINCO|PRUEBA000|HOTEL PANEL/.test(r.texto), r.texto);
             r = await get(ruta, A, 'gerente', B.pui_clave);
-            caso(`${ruta}: JWT de A con la clave de B → 403`, r.status === 403);
+            caso(`${ruta}: sesión de A con la clave de B → ${ACEPTA_CLAVE ? 'datos de A' : '401 (paso b)'}`, ACEPTA_CLAVE ? r.status === 200 && !r.texto.includes(B.nombre) : r.status === 401, r.texto.slice(0, 80));
             const sin = await fetch(`${BASE_URL}${ruta}`);
             caso(`${ruta}: sin credenciales → 401`, sin.status === 401);
         }
@@ -128,7 +132,7 @@ const json = (r) => { try { return JSON.parse(r.texto); } catch { return null; }
         console.log('\n── Formato de 12 h (PDF)');
         caso('hora12: 00:05, 09:40, 12:00, 15:30, 23:59',
             ['00:05', '09:40', '12:00', '15:30', '23:59'].map(hora12).join('|') === '12:05 a.m.|9:40 a.m.|12:00 p.m.|3:30 p.m.|11:59 p.m.');
-        const pdf = await fetch(`${BASE_URL}/historial/exportar?formato=pdf`, { headers: { 'x-hotel-key': A.pui_clave, Authorization: `Bearer ${A.gerente}` } });
+        const pdf = await fetch(`${BASE_URL}/historial/exportar?formato=pdf`, { headers: { Authorization: `Bearer ${A.gerente}` } });
         caso('PDF del día se sigue generando', pdf.status === 200 && (pdf.headers.get('content-type') || '').includes('pdf'));
     } catch (err) {
         fallas++;

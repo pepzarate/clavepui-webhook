@@ -1,10 +1,9 @@
 const express = require('express');
 const bcrypt = require('bcrypt');
-const jwt = require('jsonwebtoken');
 const rateLimit = require('express-rate-limit');
 const { withAdminContext } = require('../db');
 const { logger } = require('../middleware/logger');
-const config = require('../config');
+const { firmarTokenStaff, verificarTokenStaff } = require('../middleware/auth');
 
 const router = express.Router();
 
@@ -50,8 +49,7 @@ router.post('/auth/login', staffLoginLimiter, async (req, res) => {
          u.id, u.nombre, u.email, u.password_hash, u.rol,
          u.hotel_id,
          h.nombre AS hotel_nombre,
-         h.rfc    AS hotel_rfc,
-         h.pui_clave
+         h.rfc    AS hotel_rfc
        FROM usuarios u
        JOIN hoteles h ON h.id = u.hotel_id
        WHERE u.email = $1
@@ -84,18 +82,9 @@ router.post('/auth/login', staffLoginLimiter, async (req, res) => {
         }
 
         // Generar JWT de sesión
-        const token = jwt.sign(
-            {
-                sub: usuario.id,
-                email: usuario.email,
-                nombre: usuario.nombre,
-                rol: usuario.rol,
-                hotel_id: usuario.hotel_id,
-                hotel_nombre: usuario.hotel_nombre,
-            },
-            config.jwt.secret,
-            { expiresIn: '8h' } // turno de trabajo
-        );
+        // JWT_SECRET_STAFF + audiencia del staff, 8 h (turno de trabajo).
+        // El hotel de todas las rutas del staff sale de aquí (tarea 4d).
+        const token = firmarTokenStaff(usuario);
 
         logger.info('Login exitoso', {
             type: 'auth_success',
@@ -117,7 +106,8 @@ router.post('/auth/login', staffLoginLimiter, async (req, res) => {
                 id: usuario.hotel_id,
                 nombre: usuario.hotel_nombre,
                 rfc: usuario.hotel_rfc,
-                pui_clave: usuario.pui_clave,
+                // Sin pui_clave (tarea 4d): es la credencial con la que la PUI
+                // entra a POST /login y nunca sale del servidor.
             },
         });
 
@@ -215,7 +205,7 @@ router.get('/auth/me', async (req, res) => {
     const token = authHeader.split(' ')[1];
 
     try {
-        const decoded = jwt.verify(token, config.jwt.secret);
+        const decoded = verificarTokenStaff(token);
 
         return res.status(200).json({
             usuario: {

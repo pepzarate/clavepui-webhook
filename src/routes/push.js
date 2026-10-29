@@ -1,7 +1,7 @@
 const express = require('express');
 const { withHotelContext } = require('../db');
 const { logger } = require('../middleware/logger');
-const { requireGerente } = require('../middleware/auth');
+const { requireStaff, soloGerente } = require('../middleware/auth');
 const config = require('../config');
 
 const router = express.Router();
@@ -21,7 +21,7 @@ router.get('/push/vapid-public-key', (req, res) => {
  * POST /push/suscribir
  * Registra la suscripción push del navegador del gerente autenticado.
  */
-router.post('/push/suscribir', requireGerente, async (req, res) => {
+router.post('/push/suscribir', requireStaff(), soloGerente, async (req, res) => {
     const { endpoint, keys } = req.body;
 
     if (!endpoint || !keys?.p256dh || !keys?.auth) {
@@ -29,7 +29,7 @@ router.post('/push/suscribir', requireGerente, async (req, res) => {
     }
 
     try {
-        await withHotelContext(req.usuario.hotel_id, (client) => client.query(
+        await withHotelContext(req.hotel.id, (client) => client.query(
             `INSERT INTO push_subscriptions (hotel_id, usuario_id, endpoint, keys_p256dh, keys_auth)
        VALUES ($1, $2, $3, $4, $5)
        ON CONFLICT (endpoint) DO UPDATE SET
@@ -37,13 +37,13 @@ router.post('/push/suscribir', requireGerente, async (req, res) => {
          usuario_id  = $2,
          keys_p256dh = $4,
          keys_auth   = $5`,
-            [req.usuario.hotel_id, req.usuario.sub, endpoint, keys.p256dh, keys.auth]
+            [req.hotel.id, req.usuarioStaff.id, endpoint, keys.p256dh, keys.auth]
         ));
 
         logger.info('Suscripción push registrada', {
             type: 'push_suscripcion',
-            hotel_id: req.usuario.hotel_id,
-            usuario_id: req.usuario.sub,
+            hotel_id: req.hotel.id,
+            usuario_id: req.usuarioStaff.id,
         });
 
         return res.status(201).json({ message: 'Suscripción registrada correctamente' });
@@ -57,7 +57,7 @@ router.post('/push/suscribir', requireGerente, async (req, res) => {
  * POST /push/desuscribir
  * Elimina la suscripción push del gerente autenticado.
  */
-router.post('/push/desuscribir', requireGerente, async (req, res) => {
+router.post('/push/desuscribir', requireStaff(), soloGerente, async (req, res) => {
     const { endpoint } = req.body;
 
     if (!endpoint) {
@@ -65,9 +65,9 @@ router.post('/push/desuscribir', requireGerente, async (req, res) => {
     }
 
     try {
-        await withHotelContext(req.usuario.hotel_id, (client) => client.query(
+        await withHotelContext(req.hotel.id, (client) => client.query(
             `DELETE FROM push_subscriptions WHERE hotel_id = $1 AND endpoint = $2`,
-            [req.usuario.hotel_id, endpoint]
+            [req.hotel.id, endpoint]
         ));
 
         return res.status(200).json({ message: 'Suscripción eliminada' });

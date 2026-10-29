@@ -12,6 +12,207 @@ npm run dev  (nodemon — puerto 8080)
 Docker Redis: docker start clavepui-redis (en este WSL, `docker` a secas es el
 shim roto de Docker Desktop: usar `/snap/bin/docker`)
 
+## Sesión 2026-10-29 (tarea 4d) — la pui_clave sale del navegador; el staff se autentica solo con su sesión
+
+**Lección:** las credenciales de la PUI nunca salen del servidor; el staff se
+autentica solo con su sesión.
+
+### Tokens separados (`middleware/auth.js`)
+| | Staff (`POST /auth/login`) | PUI (`POST /login`, Manual 8.1) |
+|---|---|---|
+| Secreto | `JWT_SECRET_STAFF` | `JWT_SECRET_PUI` |
+| `aud` / `iss` | `clavepui-staff` / `clavepui` | `pui-webhook` / `clavepui`, `sub` `pui-gobierno` |
+| Vigencia | 8 h | `JWT_EXPIRY_SECONDS` (3600) |
+| Lo valida | `requireStaff()` | `requireAuth` |
+
+- **Verificación:** cada lado exige su secreto, su audiencia, el emisor y
+  HS256. Un token de un tipo no valida en el otro aunque alguien ponga el
+  mismo secreto en las dos variables.
+- **Arranque:** el servidor no arranca si falta alguna, si miden menos de 32
+  caracteres o si son iguales. `JWT_SECRET` ya no se usa.
+- **`POST /login` de la PUI, revisado contra el manual (8.1):** sigue igual.
+  - **Pide:** `usuario` fijo "PUI" y `clave` (la `pui_clave` del hotel).
+  - **Responde:** `{ token }`, un JWT firmado.
+  - **Se valida:** firma y vigencia en cada solicitud.
+  - **Rechazo:** cualquier falla da 401 ("Falta o falla de autenticación").
+    Antes, un token de staff en una ruta de la PUI daba 403; ahora da 401,
+    porque ni la firma ni la audiencia coinciden.
+
+### Staff solo por sesión
+- **`requireStaff({ legado })`** reemplaza a `requireHotel` (x-hotel-key),
+  `requireUsuarioStaff` y `requireGerente`:
+  - el hotel y el rol salen del JWT;
+  - el hotel se lee de la BD por el id del token y tiene que estar activo;
+  - nunca se toman de un encabezado.
+- **`POST /auth/login`** ya no devuelve la `pui_clave`: `hotel` trae solo
+  `{ id, nombre, rfc }`.
+- **`/hoteles/config`** ya no manda los 4 últimos caracteres.
+- **Ninguna respuesta del staff** trae la clave ni parte de ella (prueba en
+  `test:auth` sobre las 24 rutas).
+- **Rutas que antes no pedían sesión y ahora sí:**
+  - `GET /check-ins`, `/check-ins/resumen`, `/check-ins/export` y
+    `/reportes/pdf`;
+  - `POST /check-ins`;
+  - `/huespedes/buscar*`, `/reportes-activos` y `/reportes-historial`.
+- **`POST /check-ins`:** `registrado_por` sale del token, ya no del cuerpo.
+- **x-hotel-key con sesión:** se ignora y solo se cuenta. Una página vieja en
+  caché, tras volver a entrar, manda `"undefined"` como clave; por eso no se
+  compara.
+
+### Despliegue en dos pasos (`ACEPTAR_HOTEL_KEY`)
+- **Paso a** (`true` o sin definir):
+  - las rutas `legado` (marcadas en la matriz) aceptan todavía la
+    x-hotel-key sin sesión, como Recepción;
+  - cada uso se cuenta por ruta, hotel y si traía sesión, sin la clave
+    (`services/usoHotelKey.js`):
+    - log `uso_x_hotel_key` cada `USO_HOTEL_KEY_LOG_MS` (15 min);
+    - `GET /admin/uso-hotel-key` con `x-admin-token`, acumulado desde el
+      arranque.
+- **Paso b** (`ACEPTAR_HOTEL_KEY=false`): cualquier x-hotel-key → 401 en
+  todas las rutas del staff; solo sesión. Se lee en cada solicitud: basta
+  cambiar la variable y reiniciar el servicio.
+
+### Matriz de permisos (aplicada en el servidor)
+Roles reales: `recepcionista` y `gerente`. No hay rol "administrador": lo
+administrativo va con `x-admin-token`, nunca con una sesión.
+
+| Ruta | Recepción | Gerencia | Legado (paso a) |
+|---|---|---|---|
+| `POST /check-ins` | sí | sí | sí |
+| `POST /check-ins/:id/editar` | solo check-ins de hoy | solo check-ins de hoy | no |
+| `GET /check-ins`, `/check-ins/resumen` | solo hoy (403 otra fecha; sin fecha = hoy) | cualquier fecha | sí |
+| `GET /check-ins/export` (CSV), `/reportes/pdf` | solo hoy | cualquier rango | sí |
+| `GET /historial`, `/historial/exportar`, `/historial/:id` | solo hoy | hasta 366 días | no |
+| `GET /check-ins/curp-activa`, `/huespedes/buscar*` | sí | sí | sí (excepto curp-activa) |
+| `GET /alertas` | solo `{ rol, estado, contador }` | detalle | no |
+| `GET /alertas/contador` | sí | sí | no |
+| `GET /reportes-activos`, `/reportes-historial` (Alertas viejo) | sí (ver dudas) | sí | sí |
+| `GET /panel`, `/configuracion`, `/hoteles/config` | 403 | sí | no |
+| `POST /push/suscribir`, `/push/desuscribir` (pausado) | 403 | sí | no |
+| `GET /hoteles/funciones`, `POST /ocr/ine`, `GET /auth/me` | sí | sí | no |
+| `POST /admin/*` (activar flags, alta, gov-clave), `POST /auth/usuarios`, `GET /admin/uso-hotel-key` | no | no | solo `x-admin-token` |
+
+- **Nuevo en el servidor:** "solo hoy" para Recepción en las rutas viejas de
+  lista, resumen, CSV y PDF (`fechasPermitidas()`, `checkIns.js`). Antes solo
+  lo imponía la página.
+- **Sin sesión (legado):** cuenta como Recepción.
+- **Dudas sin aplicar** (cambian lo que hace la app hoy):
+  - `GET /reportes-activos` y `/reportes-historial` devuelven a Recepción la
+    CURP completa y el nombre de la persona buscada. Los usa el Alertas
+    viejo. Va contra la decisión de privacidad de la tarea 6, pero
+    quitárselo cambia esa página.
+
+### Impacto al desplegar
+- **Staff:** el secreto cambia, así que todas las sesiones abiertas quedan
+  inválidas.
+  - **Páginas viejas aún abiertas:** la siguiente llamada falla con un error
+    en pantalla. Un registro en curso no se guarda: hay que cerrar sesión y
+    volver a entrar.
+  - **Frontend nuevo:** cualquier 401 lleva al login con "Tu sesión terminó
+    o venció".
+  - **Recomendación:** desplegar en horario de poca actividad y avisar a los
+    hoteles que vuelvan a iniciar sesión.
+- **PUI:**
+  - los tokens que ya tenía dejan de valer: recibe 401 y, según el manual,
+    vuelve a pedir uno en `/login`;
+  - la `pui_clave` no cambia, así que `/login` sigue funcionando;
+  - hoy ningún hotel está aprobado, así que el impacto real es nulo.
+
+### Rotación de la `pui_clave` (preparada, no ejecutada)
+- **Script:** `src/scripts/rotar-pui-clave.js --hotel=<id> [--confirmar]`.
+  - Sin `--confirmar`, simulacro.
+  - Genera 20 caracteres con la regla del manual (16–20, mayúscula, número y
+    un especial de `! @ # $ % ^ & * ( ) - _ . +`).
+  - Pide escribir el RFC para confirmar.
+  - Muestra la clave una sola vez y se niega si la salida no es una terminal
+    (para que no termine en un log o un archivo).
+- **Hoy se guarda en claro** (`hoteles.pui_clave`):
+  - `/login` la busca con `WHERE pui_clave = $1`;
+  - estuvo en el navegador de todo el staff hasta esta tarea;
+  - estuvo en este archivo (historial de git) y sigue un patrón predecible.
+- **Propuesta de hash (no aplicada):**
+  - la PUI manda usuario fijo "PUI", así que la clave misma identifica al
+    hotel y hace falta una búsqueda determinista;
+  - bcrypt/argon2 obligaría a probar contra cada hotel;
+  - propuesta: columna `pui_clave_hmac` = HMAC-SHA256(clave,
+    `PUI_CLAVE_PEPPER`), única, comparada en tiempo constante;
+  - migración: crear la columna, llenarla, cambiar `/login` y el script, y
+    poner `pui_clave` en NULL;
+  - desde el paso b, ninguna otra ruta busca por la clave.
+- **En el portal de la PUI (Guía, pasos 11 a 15):** la contraseña de nuestros
+  endpoints se captura en el portal, se valida con la "Prueba de Webhook" y
+  queda guardada en el folio.
+  - Ni la Guía ni el Manual explican cómo cambiarla en un folio ya enviado.
+    Editar IP o webhook desactiva "Enviar solicitud" (paso 13).
+  - Si se rota aquí sin cambiarla allá, la PUI recibe 401 en `/login` y no
+    puede mandar reportes.
+  - **Marlowe y Manalba** (sin folio): rotar antes de inscribirlos y
+    registrar la nueva.
+  - **Isabel y Metropol** (folio en revisión): preguntar a SEGOB cómo
+    actualizar la credencial del folio. Rotar solo cuando se pueda
+    registrar la nueva en la misma ventana: script, portal y nueva prueba de
+    webhook.
+
+### Revisión de sesión
+- **Expiración (8 h):**
+  - el frontend revisa `exp` del token antes de usarlo: vencido → login sin
+    llamar al backend;
+  - cualquier 401 del servidor → login con aviso.
+- **Cierre de sesión e inactividad (8 min + 60 s):** solo en el cliente. El
+  JWT sigue valiendo hasta su `exp` si alguien lo copió.
+  - Un usuario desactivado conserva el acceso hasta 8 h: `requireStaff` no
+    revisa `usuarios.activo`.
+  - **Propuesta:** `token_version` por usuario (o lista de `jti` en Redis)
+    con `POST /auth/logout`, y revisar `usuarios.activo`; o tokens de 1 h con
+    renovación.
+- **Propuesta (no implementada): token en cookie httpOnly; SameSite=Lax,
+  dominio `api.clavepui.com`.**
+  - **Pros:**
+    - un XSS ya no puede leer el token (hoy está en sessionStorage);
+    - nada de credenciales en JS;
+    - app.clavepui.com y api.clavepui.com son el mismo sitio, así que
+      SameSite funciona.
+  - **Contras:**
+    - hace falta defensa CSRF (Origin o encabezado propio, más SameSite);
+    - todas las llamadas con `credentials: 'include'`;
+    - `clavepui-frontend.vercel.app` y localhost son otro sitio: ahí la
+      cookie sería de terceros y el login dejaría de funcionar, salvo
+      `SameSite=None` o retirar ese dominio;
+    - la cookie se comparte entre pestañas (hoy la sesión es por pestaña);
+    - el logout necesita un endpoint;
+    - cambia la regla "sessionStorage para sesiones".
+  - **Esfuerzo:** unos 3 días entre backend (cookie, CSRF, logout), frontend
+    y pruebas.
+
+### Variables nuevas
+- **`JWT_SECRET_STAFF` y `JWT_SECRET_PUI`:** obligatorias, distintas y de al
+  menos 32 caracteres.
+- **`ACEPTAR_HOTEL_KEY`:** `true` en el paso a, `false` en el paso b.
+- **`USO_HOTEL_KEY_LOG_MS`:** opcional.
+- **Plantilla:** `.env.example`.
+- **Generarlas sin verlas** (en WSL, directo al portapapeles de Windows):
+  `openssl rand -base64 48 | tr -d '\n' | clip.exe`, una vez por variable.
+  Pegar en Railway → servicio → Variables. No usar `railway variables --set
+  K=V` con el valor escrito: queda en el historial.
+
+### Pruebas
+- **`npm run test:auth`:** 126 verificaciones en el paso a y 123 en el b
+  (`TEST_ACEPTA_HOTEL_KEY=false`):
+  - 401 sin sesión en las 24 rutas;
+  - x-hotel-key sola por modo;
+  - tokens cruzados en los dos sentidos: secreto equivocado, audiencia
+    equivocada, sin audiencia, vencido, `alg none`;
+  - `/login` de la PUI según 8.1;
+  - sesión de otro hotel (404) y hotel inexistente (401);
+  - la matriz por rol;
+  - `registrado_por` de la sesión;
+  - la clave no sale en ninguna respuesta;
+  - conteo de x-hotel-key;
+  - 2000 claves del generador cumplen la regla del manual.
+- **Las demás suites** usan `firmarTokenStaff` / `firmarTokenPui` y corren en
+  los dos modos: panel 27, alertas 46, historial 46, checkin-v2 89,
+  pui-fases 47 y RLS.
+
 ## Sesión 2026-10-28 (tarea 7) — Panel y Configuración v2: GET /panel y /configuracion
 
 Los usan `/panel-nuevo` y `/configuracion-nuevo` (frontend). `/check-ins/resumen`
@@ -1150,10 +1351,9 @@ src/
 │                            policy hotel_isolation); withHotelContext()/
 │                            withAdminContext() — ver sección RLS abajo
 ├── middleware/
-│   ├── auth.js           — requireAuth (JWT), requireGerente, requireUsuarioStaff
-│   │                       (JWT de sesión del staff — decodifica y adjunta
-│   │                       req.usuarioStaff; alcance acotado por ahora a
-│   │                       POST /check-ins/:id/editar, ver Sesión 2026-08-18)
+│   ├── auth.js           — requireAuth (token de la PUI), requireStaff (sesión
+│   │                       del staff: hotel y rol del JWT), soloGerente, y
+│   │                       firmar/verificar cada tipo de token (tarea 4d)
 │   └── logger.js         — Winston + auditLogger
 ├── routes/
 │   ├── auth.js           — POST /login (PUI gobierno — usuario fijo "PUI")
@@ -1291,7 +1491,9 @@ en vez de psql directo.
 ## Variables de entorno Railway
 PORT=8080
 NODE_ENV=production
-JWT_SECRET=...
+JWT_SECRET_STAFF=...   (sesión del staff; tarea 4d, ver arriba)
+JWT_SECRET_PUI=...     (token que se da a la PUI en POST /login)
+ACEPTAR_HOTEL_KEY=true (paso a de la 4d; false en el paso b)
 ADMIN_TOKEN=...
 REDIS_URL=...          (auto-inyectada desde servicio Redis)
 DATABASE_URL=...       (auto-inyectada desde servicio PostgreSQL — rol superusuario,
@@ -1331,11 +1533,10 @@ Cada hotel tiene DOS claves distintas:
 2. gov_pui_clave — clave que EL GOBIERNO genera, guardada en BD por hotel
                    se configura vía POST /admin/hoteles/:id/gov-clave
 
-Hotel Isabel (id=1):   pui_clave=IsabelPUI2026!Sec
-Hotel Metropol (id=2): pui_clave=MetropolPUI2026!Sec
-Hotel Marlowe (id=3):  pui_clave=MarlowePUI2026!Sec
-Hotel Manalba (id=4):  pui_clave=ManalbaPUI2026!Sec (dado de alta 2026-08-28,
-                        RFC HAR730131M1A)
+Los valores **no se escriben aquí** (tarea 4d). Hasta el 2026-10-29 este archivo
+los tenía en claro y siguen en el historial de git (subido a origin desde el
+commit `572c198`); por eso hay que rotarlas (ver "Rotación de la pui_clave").
+Para saber si un hotel tiene clave, `GET /configuracion` (gerente) o la BD.
 
 ## Flujo BullMQ — puiQueue.js (fase 3) y puiBusqueda.js (fases 1 y 2)
 **Desde la tarea 4c los pasos 2-7 de abajo son históricos:** la fase 3 usa

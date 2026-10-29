@@ -11,7 +11,8 @@
     "test:pui-fases": "node tests/test-pui-fases.js",
     "test:historial": "node tests/test-historial.js",
     "test:alertas": "node tests/test-alertas.js",
-    "test:panel": "node tests/test-panel.js"
+    "test:panel": "node tests/test-panel.js",
+    "test:auth": "node tests/test-auth.js"
   },
   "keywords": [],
   "author": "",

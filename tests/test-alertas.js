@@ -10,11 +10,14 @@
  */
 require('dotenv').config({ quiet: true });
 const crypto = require('node:crypto');
-const jwt = require('jsonwebtoken');
 const { pool, withAdminContext, withHotelContext } = require('../src/db');
 const { hotelEnlazado } = require('../src/utils/estadoPui');
+const { firmarTokenStaff, firmarTokenPui } = require('../src/middleware/auth');
 
 const BASE_URL = process.env.TEST_URL || 'http://localhost:8080';
+// Paso b de la 4d (backend con ACEPTAR_HOTEL_KEY=false): cualquier x-hotel-key → 401
+const ACEPTA_CLAVE = process.env.TEST_ACEPTA_HOTEL_KEY !== 'false';
+
 const ZONA = 'America/Mexico_City';
 let fallas = 0;
 function caso(nombre, ok, detalle = '') {
@@ -32,10 +35,10 @@ async function crearHotel(sufijo, enlaceSimulado) {
         [`HOTEL ALERTAS ${sufijo}`, `TSA${id}${sufijo}`, `PruebaAlertas-${id}-${sufijo}`, enlaceSimulado]
     );
     const h = rows[0];
-    const token = (rol) => jwt.sign({ sub: 0, email: `${rol}@local`, nombre: `${rol} prueba`, rol, hotel_id: h.id }, process.env.JWT_SECRET, { expiresIn: '10m' });
+    const token = (rol) => firmarTokenStaff({ id: 0, email: `${rol}@local`, nombre: `${rol} prueba`, rol, hotel_id: h.id });
     h.recepcion = token('recepcionista');
     h.gerente = token('gerente');
-    h.pui = jwt.sign({ sub: 'pui-gobierno', iss: 'clavepui', hotel_id: h.id }, process.env.JWT_SECRET, { expiresIn: '10m' });
+    h.pui = firmarTokenPui({ id: h.id, rfc: 'TSTALERTAS' });
     return h;
 }
 
@@ -70,7 +73,8 @@ async function aviso(h, reporteId, checkInId, estado, { fase = 3, http = null, m
 }
 
 async function pedir(ruta, h, { rol = 'gerente', clave = null, sinAuth = false, token = null, metodo = 'GET', cuerpo } = {}) {
-    const headers = sinAuth ? {} : { 'x-hotel-key': clave ?? h.pui_clave, Authorization: `Bearer ${token ?? h[rol]}` };
+    // Solo la sesión (4d); `clave` agrega una x-hotel-key que no debe cambiar el hotel
+    const headers = sinAuth ? {} : { Authorization: `Bearer ${token ?? h[rol]}`, ...(clave ? { 'x-hotel-key': clave } : {}) };
     if (cuerpo) headers['Content-Type'] = 'application/json';
     const res = await fetch(`${BASE_URL}${ruta}`, { method: metodo, headers, body: cuerpo ? JSON.stringify(cuerpo) : undefined });
     return { status: res.status, cuerpo: await res.json().catch(() => null) };
@@ -122,10 +126,8 @@ async function pedir(ruta, h, { rol = 'gerente', clave = null, sinAuth = false, 
         console.log('\n── Acceso');
         let r = await pedir('/alertas', A, { sinAuth: true });
         caso('sin credenciales → 401', r.status === 401);
-        r = await pedir('/alertas', A, { rol: 'recepcion', clave: B.pui_clave });
-        caso('JWT de A con la x-hotel-key de B → 403', r.status === 403);
         r = await pedir('/alertas/contador', A, { rol: 'gerente', clave: B.pui_clave });
-        caso('contador: JWT de A con la clave de B → 403', r.status === 403);
+        caso(`sesión de A con la x-hotel-key de B: ${ACEPTA_CLAVE ? 'cuenta las de A (el hotel es el de la sesión)' : '401 (paso b)'}`, ACEPTA_CLAVE ? r.status === 200 && r.cuerpo.contador === 8 : r.status === 401, JSON.stringify(r.cuerpo));
         r = await pedir('/alertas', A, { token: A.pui });
         caso('JWT de la PUI (no es staff) → 401', r.status === 401);
 

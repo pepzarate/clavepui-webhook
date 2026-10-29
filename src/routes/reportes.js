@@ -2,38 +2,22 @@ const express = require('express');
 const PDFDocument = require('pdfkit');
 const { pool, withHotelContext } = require('../db');
 const { logger } = require('../middleware/logger');
+const { requireStaff } = require('../middleware/auth');
+const { fechasPermitidas } = require('./checkIns');
 
 const router = express.Router();
 
-async function requireHotel(req, res, next) {
-    const apiKey = req.headers['x-hotel-key'];
-    if (!apiKey) return res.status(401).json({ error: 'API key requerida' });
-
-    try {
-        const result = await pool.query(
-            `SELECT id, nombre, rfc FROM hoteles
-       WHERE pui_clave = $1 AND activo = TRUE`,
-            [apiKey]
-        );
-        if (result.rowCount === 0)
-            return res.status(401).json({ error: 'Hotel no autorizado' });
-        req.hotel = result.rows[0];
-        next();
-    } catch (err) {
-        return res.status(500).json({ error: 'Error interno' });
-    }
-}
 
 /**
  * GET /reportes/pdf
  * Genera reporte PDF de check-ins para evidencia de cumplimiento.
  * Parámetros: ?fecha_inicio=YYYY-MM-DD&fecha_fin=YYYY-MM-DD
  */
-router.get('/reportes/pdf', requireHotel, async (req, res) => {
-    const {
-        fecha_inicio,
-        fecha_fin,
-    } = req.query;
+router.get('/reportes/pdf', requireStaff({ legado: true }), async (req, res) => {
+    // Recepción solo el día de hoy, también en el servidor (tarea 4d)
+    const rango = fechasPermitidas(req, req.query);
+    if (rango.error) return res.status(403).json({ error: rango.error });
+    const { fecha_inicio, fecha_fin } = rango;
 
     // Compartido entre el try, el catch y los listeners async de `doc` para
     // que nunca se intente responder dos veces (p.ej. doc emite 'error'

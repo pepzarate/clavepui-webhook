@@ -6,7 +6,7 @@
  *   GET /alertas            pantalla de alertas; la respuesta depende del rol
  *   GET /alertas/contador   solo el número del contador (ambos roles)
  *
- * Auth: x-hotel-key + JWT de staff (requireUsuarioStaff), así el servidor
+ * Auth: sesión del staff (requireStaff, tarea 4d: el hotel sale del JWT), así el servidor
  * conoce el rol.
  *
  * Privacidad (decisión del usuario, se aplica AQUÍ y no en la página):
@@ -36,8 +36,7 @@
 const express = require('express');
 const { pool, withHotelContext } = require('../db');
 const { logger } = require('../middleware/logger');
-const { requireUsuarioStaff } = require('../middleware/auth');
-const { requireHotel } = require('./checkIns');
+const { requireStaff } = require('../middleware/auth');
 const { zonaDelHotel, fechaLocal, horaLocal } = require('../utils/zonaHoraria');
 const { hotelEnlazado } = require('../utils/estadoPui');
 
@@ -102,7 +101,7 @@ const SQL_BUSQUEDA_ERROR = `
     SELECT COUNT(*)::int AS n FROM reportes_activos
     WHERE hotel_id = $1 AND activo AND busqueda_estado = 'error'`;
 
-/** Enlace del hotel con la PUI (req.hotel de requireHotel no trae gov_pui_clave). */
+/** Enlace del hotel con la PUI (req.hotel de requireStaff no trae gov_pui_clave). */
 async function enlaceDelHotel(hotelId) {
     const r = await pool.query(`SELECT gov_pui_clave, es_prueba, enlace_simulado FROM hoteles WHERE id = $1`, [hotelId]);
     return hotelEnlazado(r.rows[0]);
@@ -160,7 +159,7 @@ async function detalleGerente(hotelId, zona) {
     });
 }
 
-router.get('/alertas/contador', requireHotel, requireUsuarioStaff, async (req, res) => {
+router.get('/alertas/contador', requireStaff(), async (req, res) => {
     try {
         const enlazado = await enlaceDelHotel(req.hotel.id);
         const contador = enlazado ? await contarAlertas(req.hotel.id) : 0;
@@ -171,7 +170,7 @@ router.get('/alertas/contador', requireHotel, requireUsuarioStaff, async (req, r
     }
 });
 
-router.get('/alertas', requireHotel, requireUsuarioStaff, async (req, res) => {
+router.get('/alertas', requireStaff(), async (req, res) => {
     const esGerente = req.usuarioStaff.rol === 'gerente';
     try {
         const enlazado = await enlaceDelHotel(req.hotel.id);

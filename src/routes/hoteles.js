@@ -1,8 +1,7 @@
 const express = require('express');
 const { pool } = require('../db');
 const { logger } = require('../middleware/logger');
-const { requireGerente, requireUsuarioStaff } = require('../middleware/auth');
-const { requireHotel } = require('./checkIns');
+const { requireStaff, soloGerente } = require('../middleware/auth');
 
 const router = express.Router();
 
@@ -12,13 +11,13 @@ const router = express.Router();
  * hoteles no tiene RLS (define a los tenants), pero el acceso igual se
  * restringe por hotel_id vía el JWT — un gerente nunca ve otro hotel.
  */
-router.get('/hoteles/config', requireGerente, async (req, res) => {
+router.get('/hoteles/config', requireStaff(), soloGerente, async (req, res) => {
     try {
         const result = await pool.query(
             `SELECT nombre, rfc, pui_clave, gov_pui_clave
        FROM hoteles
        WHERE id = $1`,
-            [req.usuario.hotel_id]
+            [req.hotel.id]
         );
 
         if (result.rowCount === 0) {
@@ -31,9 +30,9 @@ router.get('/hoteles/config', requireGerente, async (req, res) => {
             nombre: hotel.nombre,
             rfc: hotel.rfc,
             // La pui_clave es una credencial (con ella la PUI se autentica en
-            // POST /login): nunca completa, solo si existe y sus 4 últimos.
+            // POST /login): ningún carácter sale del servidor, solo si existe
+            // (tarea 4d; antes mandaba los 4 últimos).
             pui_clave_configurada: Boolean(hotel.pui_clave),
-            pui_clave_ultimos4: hotel.pui_clave ? hotel.pui_clave.slice(-4) : null,
             gov_pui_clave_configurada: Boolean(hotel.gov_pui_clave),
         });
     } catch (err) {
@@ -50,7 +49,7 @@ router.get('/hoteles/config', requireGerente, async (req, res) => {
  * volver a iniciar sesión. Misma auth que POST /ocr/ine: x-hotel-key +
  * JWT de staff del mismo hotel.
  */
-router.get('/hoteles/funciones', requireHotel, requireUsuarioStaff, async (req, res) => {
+router.get('/hoteles/funciones', requireStaff(), async (req, res) => {
     try {
         const result = await pool.query(
             `SELECT checkin_v2 FROM hoteles WHERE id = $1`,

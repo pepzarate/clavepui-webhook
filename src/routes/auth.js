@@ -1,9 +1,9 @@
 const express = require('express');
-const jwt = require('jsonwebtoken');
 const rateLimit = require('express-rate-limit');
 const config = require('../config');
 const { pool } = require('../db');
 const { logger } = require('../middleware/logger');
+const { firmarTokenPui } = require('../middleware/auth');
 
 const router = express.Router();
 
@@ -64,17 +64,10 @@ router.post('/login', loginLimiter, async (req, res) => {
 
         const hotel = result.rows[0];
 
-        // El JWT incluye el hotel_id para identificar el tenant
-        const token = jwt.sign(
-            {
-                sub: 'pui-gobierno',
-                iss: 'clavepui',
-                hotel_id: hotel.id,
-                rfc: hotel.rfc,
-            },
-            config.jwt.secret,
-            { expiresIn: config.jwt.expirySeconds }
-        );
+        // JWT de la PUI (Manual Técnico 8.1): firmado con JWT_SECRET_PUI,
+        // audiencia propia y vigencia JWT_EXPIRY_SECONDS (1 h). Incluye el
+        // hotel_id para identificar el tenant. Nunca sirve en rutas del staff.
+        const token = firmarTokenPui(hotel);
 
         logger.info('Token emitido', {
             type: 'auth_success',
