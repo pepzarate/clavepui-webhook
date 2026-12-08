@@ -12,6 +12,22 @@ npm run dev  (nodemon — puerto 8080)
 Docker Redis: docker start clavepui-redis (en este WSL, `docker` a secas es el
 shim roto de Docker Desktop: usar `/snap/bin/docker`)
 
+## Sesión 2026-12-08 — `POST /auth/login` devuelve `hotel.checkin_v2`
+
+Para que el frontend lleve a cada hotel a su pantalla de check-in
+(`/checkin-nuevo` con el flag, `/checkin` sin él; ver
+`clavepui-frontend/CLAUDE.md`, "Check-in principal según el flag").
+- `hotel` del login: `{ id, nombre, rfc, checkin_v2 }`. Se lee de
+  `hoteles.checkin_v2` en cada login (mismo JOIN), sin IDs en el código.
+- `GET /hoteles/funciones` no cambia y sigue siendo la fuente de verdad
+  durante la sesión (la usa la guarda de las páginas v2). `GET /auth/me`
+  no cambia.
+- `test:auth`: 125 (2 nuevas: el flag sale `false` por defecto y `true`
+  con la columna activa; la respuesta sigue sin `pui_clave`).
+- **Desplegar después de la 4d** y antes que el frontend. Sin migración.
+  Si el frontend llegara antes, el login no trae el flag y todos van a
+  `/checkin` (fallback seguro).
+
 ## Sesión 2026-10-29 (tarea 4d) — la pui_clave sale del navegador; el staff se autentica solo con su sesión
 
 **Lección:** las credenciales de la PUI nunca salen del servidor; el staff se
@@ -756,7 +772,8 @@ rechazaría:
 - **Pruebas** (`npm run test:checkin-v2`, ahora 61): estado y encolado al
   registrar, ningún job, el reencolador y el worker lo ignoran, y
   `POST /login` responde 401.
-- **Estado en producción: NO creado todavía.** Pasos para hacerlo:
+- **Estado en producción: creado** (id 5, con `checkin_v2 = TRUE`,
+  verificado 2026-12-08). Pasos con los que se crea (para recrearlo):
   1. Desplegar primero este backend: `initDb()` crea la columna. Sin ella,
      los scripts paran con "despliega primero el backend".
   2. Desde `clavepui-webhook/`, capturar las contraseñas sin que queden en

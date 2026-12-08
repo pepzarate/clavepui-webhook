@@ -49,7 +49,8 @@ router.post('/auth/login', staffLoginLimiter, async (req, res) => {
          u.id, u.nombre, u.email, u.password_hash, u.rol,
          u.hotel_id,
          h.nombre AS hotel_nombre,
-         h.rfc    AS hotel_rfc
+         h.rfc    AS hotel_rfc,
+         h.checkin_v2
        FROM usuarios u
        JOIN hoteles h ON h.id = u.hotel_id
        WHERE u.email = $1
@@ -106,6 +107,12 @@ router.post('/auth/login', staffLoginLimiter, async (req, res) => {
                 id: usuario.hotel_id,
                 nombre: usuario.hotel_nombre,
                 rfc: usuario.hotel_rfc,
+                // Flag de /checkin-nuevo: el frontend decide con él a qué
+                // pantalla de check-in llevar. Se lee en cada login, así que
+                // un cambio en la BD aplica al volver a entrar; mientras la
+                // sesión está abierta, /checkin-nuevo lo confirma con
+                // GET /hoteles/funciones.
+                checkin_v2: usuario.checkin_v2 === true,
                 // Sin pui_clave (tarea 4d): es la credencial con la que la PUI
                 // entra a POST /login y nunca sale del servidor.
             },

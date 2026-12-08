@@ -186,7 +186,12 @@ const RUTAS = (idCheckIn) => [
         const login = await pedir('POST', '/auth/login', { body: { email: usuario, password: contrasena } });
         const datosLogin = JSON.parse(login.texto);
         caso('POST /auth/login: 200 sin pui_clave', login.status === 200 && !login.texto.includes(A.pui_clave) && !/pui_clave/.test(login.texto)
-            && JSON.stringify(Object.keys(datosLogin.hotel).sort()) === '["id","nombre","rfc"]', JSON.stringify(datosLogin.hotel));
+            && JSON.stringify(Object.keys(datosLogin.hotel).sort()) === '["checkin_v2","id","nombre","rfc"]', JSON.stringify(datosLogin.hotel));
+        caso('POST /auth/login: hotel.checkin_v2 es el flag de la BD (false por defecto)', datosLogin.hotel.checkin_v2 === false);
+        await pool.query(`UPDATE hoteles SET checkin_v2 = TRUE WHERE id = $1`, [A.id]);
+        const loginV2 = JSON.parse((await pedir('POST', '/auth/login', { body: { email: usuario, password: contrasena } })).texto);
+        caso('POST /auth/login: con el flag activo, hotel.checkin_v2 = true', loginV2.hotel?.checkin_v2 === true);
+        await pool.query(`UPDATE hoteles SET checkin_v2 = FALSE WHERE id = $1`, [A.id]);
         caso('el token del login es de staff (aud clavepui-staff)', jwt.decode(datosLogin.token).aud === 'clavepui-staff');
         caso('el token del login entra a rutas del staff', (await pedir('GET', '/historial', { token: datosLogin.token })).status === 200);
         let fugas = 0;
